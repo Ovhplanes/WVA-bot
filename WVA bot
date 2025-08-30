@@ -1,0 +1,140 @@
+import discord
+from discord.ext import commands
+import json
+import os
+
+# ---------------- CONFIG ----------------
+TOKEN = "YOUR_BOT_TOKEN"
+PREFIX = "!"
+BAL_FILE = "balances.json"
+FLIGHT_FILE = "flights.json"
+
+# Base hourly pay per aircraft
+plane_rates = {
+    "Q400": 120,
+    "B737-600": 160,
+    "B737-700": 170,
+    "B737-800": 180,
+    "B737 MAX 8": 190,
+    "B787-9": 300,
+    "A330-200": 280,
+    "A330-300": 290
+}
+
+# Role multipliers
+role_bonus = {
+    "First Officer": 1.0,
+    "Senior First Officer": 1.1,
+    "Captain": 1.3,
+    "Senior Captain": 1.5,
+    "Flight Instructor": 1.6
+}
+
+# ---------------- BOT SETUP ----------------
+intents = discord.Intents.default()
+intents.message_content = True
+intents.members = True
+bot = commands.Bot(command_prefix=PREFIX, intents=intents)
+
+# ---------------- STORAGE ----------------
+def load_json(file):
+    if os.path.exists(file):
+        with open(file, "r") as f:
+            return json.load(f)
+    return {}
+
+def save_json(file, data):
+    with open(file, "w") as f:
+        json.dump(data, f, indent=4)
+
+balances = load_json(BAL_FILE)
+flights = load_json(FLIGHT_FILE)
+
+# ---------------- BOT EVENTS ----------------
+@bot.event
+async def on_ready():
+    print(f"✅ Logged in as {bot.user}")
+
+# ---------------- COMMANDS ----------------
+@bot.command()
+async def balance(ctx, member: discord.Member = None):
+    """Check your or someone else's balance"""
+    if member is None:
+        member = ctx.author
+    bal = balances.get(str(member.id), 0)
+    await ctx.send(f"💰 {member.display_name} has {bal} coins.")
+
+@bot.command()
+async def logflight(ctx, plane: str, hours: float, *, route: str):
+    """
+    Log a flight with:
+    !logflight <plane> <hours> <route>
+    Example: !logflight Q400 2.5 JFK-LAX
+    """
+    user_id = str(ctx.author.id)
+
+    # Validate plane
+    if plane not in plane_rates:
+        await ctx.send(f"❌ Aircraft not recognized. Options: {', '.join(plane_rates.keys())}")
+        return
+
+    # Determine user role
+    role_name = "First Officer"
+    for role in ctx.author.roles:
+        if role.name in role_bonus:
+            role_name = role.name
+            break
+
+    multiplier = role_bonus.get(role_name, 1.0)
+    base_rate = plane_rates[plane]
+
+    # Calculate pay
+    pay = int(base_rate * hours * multiplier)
+
+    # Update balance
+    balances[user_id] = balances.get(user_id, 0) + pay
+    save_json(BAL_FILE, balances)
+
+    # Save flight record
+    flight_record = {
+        "plane": plane,
+        "hours": hours,
+        "route": route,
+        "role": role_name,
+        "pay": pay
+    }
+    flights.setdefault(user_id, []).append(flight_record)
+    save_json(FLIGHT_FILE, flights)
+
+    # Send confirmation
+    await ctx.send(
+        f"✈️ Flight logged!\n"
+        f"Pilot: {ctx.author.display_name}\n"
+        f"Aircraft: {plane}\n"
+        f"Hours: {hours}\n"
+        f"Route: {route}\n"
+        f"Role: {role_name}\n"
+        f"Earned: **{pay} coins**\n"
+        f"💰 New Balance: {balances[user_id]}"
+    )
+
+@bot.command()
+async def flightslog(ctx, member: discord.Member = None):
+    """View all logged flights"""
+    if member is None:
+        member = ctx.author
+    user_id = str(member.id)
+
+    user_flights = flights.get(user_id, [])
+    if not user_flights:
+        await ctx.send(f"{member.display_name} has no logged flights.")
+        return
+
+    msg = f"✈️ Flights for {member.display_name}:\n"
+    for f in user_flights:
+        msg += f"{f['plane']} | {f['hours']}h | {f['route']} | {f['role']} | {f['pay']} coins\n"
+
+    await ctx.send(msg)
+
+# ---------------- RUN BOT ----------------
+bot.run(TOKEN)
